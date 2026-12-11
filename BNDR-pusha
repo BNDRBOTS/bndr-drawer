@@ -13,6 +13,7 @@ MODE="keep"
 SOURCE=""
 SOURCE_LABEL=""
 FILE_TOTAL=0
+CURRENT=0
 API_STATUS=""
 API_BODY=""
 PARENT_SHA=""
@@ -103,13 +104,13 @@ api_call() {
 
   if [ -n "$data_file" ]; then
     result="$(printf '%s\n' "$curl_config" | curl --disable --config - --silent --show-error --location \
-      --connect-timeout 20 --max-time 900 --request "$method" --output "$API_BODY" \
+      --connect-timeout 60 --max-time 900 --request "$method" --output "$API_BODY" \
       --write-out '%{http_code}' --data-binary "@$data_file" --url "$API_ROOT$endpoint")" || {
         API_STATUS="000"; return 1;
       }
   else
     result="$(printf '%s\n' "$curl_config" | curl --disable --config - --silent --show-error --location \
-      --connect-timeout 20 --max-time 900 --request "$method" --output "$API_BODY" \
+      --connect-timeout 60 --max-time 900 --request "$method" --output "$API_BODY" \
       --write-out '%{http_code}' --url "$API_ROOT$endpoint")" || {
         API_STATUS="000"; return 1;
       }
@@ -734,12 +735,15 @@ IFS= read -r FINAL
 
 # --- UPLOAD LOOP (with retry on transient failure) ---
 upload_all_files() {
-  : > "$WORK_DIR/entries.json"
-  ENTRY_COUNT=0
-  CURRENT=0
-  local local_file rel_path link_target encoded file_mode file_sha
+  if [ "$CURRENT" -eq 0 ]; then
+    : > "$WORK_DIR/entries.json"
+    ENTRY_COUNT=0
+  fi
+  local local_file rel_path link_target encoded file_mode file_sha file_number
+  file_number=0
   while IFS= read -r -d '' LOCAL_FILE; do
-    CURRENT=$((CURRENT + 1))
+    file_number=$((file_number + 1))
+    [ "$file_number" -le "$CURRENT" ] && continue
     REL_PATH="${LOCAL_FILE#"$SOURCE"/}"
     [ "$REL_PATH" != "$LOCAL_FILE" ] || REL_PATH="$(basename "$LOCAL_FILE")"
 
@@ -748,7 +752,7 @@ upload_all_files() {
       REL_PATH="$TARGET_SUBDIR/$REL_PATH"
     fi
 
-    printf '\rSending %d of %d: %s' "$CURRENT" "$FILE_TOTAL" "$REL_PATH"
+    printf '\rSending %d of %d: %s' "$file_number" "$FILE_TOTAL" "$REL_PATH"
 
     if [ -L "$LOCAL_FILE" ]; then
       LINK_TARGET="$(readlink "$LOCAL_FILE")" || {
@@ -790,6 +794,7 @@ upload_all_files() {
     FILE_SHA="$(first_sha "$API_BODY")"
     [ -n "$FILE_SHA" ] || { say ""; say "GitHub did not confirm $REL_PATH."; return 1; }
     append_tree_entry "$REL_PATH" "$FILE_MODE" "$FILE_SHA"
+    CURRENT="$file_number"
   done < "$FILE_LIST"
   say ""
   return 0
@@ -799,7 +804,7 @@ while :; do
   if upload_all_files; then
     break
   fi
-  if retry_or_cancel "Some files were not uploaded. Retry the whole file upload?"; then
+  if retry_or_cancel "An upload failed. Retry from the failed file?"; then
     continue
   fi
   stop "Send cancelled. No branch/ref was changed."
